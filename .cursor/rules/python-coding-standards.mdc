@@ -1,0 +1,39 @@
+---
+description: Always-on coding standards for uploader scripts
+alwaysApply: true
+---
+
+# Python Coding Standards
+
+Use these standards for all project changes.
+
+## Error Handling
+
+- Catch specific exceptions when possible; avoid broad `except Exception` unless you re-raise or return a clear failure state.
+- Include context in errors and logs (package name, repo, URL, status code).
+
+```python
+# Bad
+except Exception:
+    return 0
+
+# Good
+except requests.RequestException as exc:
+    log(3, f"Failed calling Artifactory API: {exc}")
+    return 0
+```
+
+## Shell Command Safety
+
+- Prefer `subprocess.run([...], check=True)` with argument lists over `shell=True`.
+- If shell usage is required, validate and sanitize dynamic input first.
+
+## Config and Constants
+
+- Read configuration from environment variables at module level with safe defaults.
+- Keep constants uppercase and avoid hardcoding secrets/tokens in source files.
+
+## Logging and Returns
+
+- Use the shared `log()` helper for operational messages; keep messages actionable.
+- Return consistent types from functions (`bool` or structured data) and document assumptions in brief comments when needed.
