@@ -24,6 +24,7 @@ log(
 
 
 def scan_repo(token):
+    # Cleanup job scans the upload repo and removes stale artifacts.
     data = get_repo_data(repo_to_scan, token)
     pretty_data = json.dumps(data, indent=4)
     data_dict = json.loads(pretty_data)
@@ -68,6 +69,7 @@ def scan_repo(token):
 log(1, 'Starting Artifactory Uploader cleaner...')
 
 try:
+    # Uses shared AUTH_TOKEN from functions.py environment loading.
     scan_repo(AUTH_TOKEN)
 except Exception as e:
     log(3, 'Artifactory Uploader cleaner has ran into an error :()')

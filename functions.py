@@ -4,6 +4,8 @@ import requests
 import os
 from datetime import datetime
 import subprocess
+import tarfile
+import json
 
 DEBUG = os.getenv('DEBUG', default='false')
 AUTH_TOKEN = os.getenv('AUTH_TOKEN')
@@ -27,6 +29,7 @@ def log(loglevel, message):
 def check_package_existence(npm_name, npm_version, repo_name, token):
     URL = BASE_URL + "api/search/aql"
     headers = {'Authorization': f'Bearer {token}','content-type': 'text/plain'}
+    # Query by npm name/version so upload decisions are idempotent per package version.
     data = 'items.find({"repo":' +"\"" + repo_name + "\"}," + "{\"@npm.name\":" + "\"" + npm_name + "\"}," + "{\"@npm.version\":" + "\"" + npm_version + "\"})"
     response = requests.post(
         URL,
@@ -51,6 +54,7 @@ def upload_package(local_package_path, filepath, repo_name):
     registry_url = f"{BASE_URL}api/npm/{repo_name}"
 
     try:
+        # Fast auth pre-check so publish failures are clearer in logs.
         whoami_command = f"npm whoami --registry={registry_url} --loglevel=error"
         subprocess.run(whoami_command, check=True, shell=True)
     except Exception as e:
@@ -94,6 +98,7 @@ def get_repo_data(repo_name, token):
     }
 
     data = (
+        # Only fields required by uploader/cleaner flow are included.
         'items.find({"repo" : "' + repo_name +
         '"}).include("@npm.name","@npm.version")'
     )
@@ -120,6 +125,7 @@ def send_metric(gateway_url, status):
 
 
 def npm_install_successful(download_url, registry_url):
+    # Dry-run install validates dependency resolution without mutating node_modules.
     npm_install_command = (
         f"npm install {download_url} --registry {registry_url} "
         "--legacy-peer-deps --omit=optional --ignore-scripts "
@@ -139,7 +145,7 @@ def npm_install_successful(download_url, registry_url):
 
 def download_package_successful(destination_path, download_url):
     try:
-        # clear previous tgzs in the destination path
+        # Keep a single package tarball in the staging directory to simplify upload path resolution.
         remove_previous_package_command = f"rm -rf {destination_path}/*.tgz"
         subprocess.run(remove_previous_package_command, check=True, shell=True)
 
@@ -166,3 +172,76 @@ def get_local_downloaded_package_realpath(packages_folder):
 
     local_package_path = local_package_path[:-1]  # remove the trailing newline
     return local_package_path
+
+
+def read_package_json_from_tgz(local_package_path):
+    try:
+        with tarfile.open(local_package_path, "r:gz") as tar:
+            # npm pack archives store package metadata under package/package.json.
+            package_json_member = tar.getmember("package/package.json")
+            package_json_file = tar.extractfile(package_json_member)
+            if not package_json_file:
+                return None
+
+            package_json_bytes = package_json_file.read()
+            package_json_text = package_json_bytes.decode("utf-8")
+            return json.loads(package_json_text)
+    except Exception as e:
+        log(3, f"Failed reading package.json from {local_package_path}")
+        print(e)
+        return None
+
+
+def _normalize_os_field(os_field):
+    if isinstance(os_field, str):
+        return [os_field.lower()]
+    if isinstance(os_field, list):
+        return [str(item).lower() for item in os_field]
+    return []
+
+
+def is_linux_incompatible_package(npm_name, package_json):
+    # Name-based heuristic catches common platform-specific package naming conventions.
+    lowered_name = str(npm_name).lower()
+    windows_markers = ["win32", "windows", "win64", "win"]
+    if any(marker in lowered_name for marker in windows_markers):
+        return True
+
+    if not package_json or "os" not in package_json:
+        return False
+
+    os_values = _normalize_os_field(package_json.get("os"))
+    if not os_values:
+        return False
+
+    # npm "os" entries can be allow-list values (linux/win32) or deny-list values (!linux).
+    positive_values = [value for value in os_values if not value.startswith("!")]
+    negative_values = [value[1:] for value in os_values if value.startswith("!")]
+
+    if "linux" in negative_values:
+        return True
+
+    if "win32" in positive_values or "windows" in positive_values:
+        return True
+
+    if positive_values and "linux" not in positive_values:
+        return True
+
+    return False
+
+
+def npm_pack_successful(download_url, registry_url):
+    # Fallback validation for packages that are intentionally not installable on linux.
+    npm_pack_command = (
+        f"npm pack {download_url} --registry {registry_url} --loglevel=error"
+    )
+
+    try:
+        subprocess.run(npm_pack_command, check=True, shell=True)
+    except Exception as e:
+        print(e)
+        log(3, 'The package ' + download_url + ' failed the npm pack test')
+        return False
+
+    log(1, 'The package ' + download_url + ' passed the npm pack test')
+    return True

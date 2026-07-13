@@ -16,6 +16,7 @@ log(
 )
 
 def artifactory_uploader():
+    # Source of truth for candidate artifacts to migrate.
     data = get_repo_data(repo_name=repo_to_scan, token=AUTH_TOKEN)
     pretty_data = json.dumps(data, indent=4)
     data_dict = json.loads(pretty_data)
@@ -48,14 +49,8 @@ def artifactory_uploader():
                 repo_name=repo_to_upload,
                 token=AUTH_TOKEN
             ):
+                # Source repo acts like a queue; duplicates are drained to avoid reprocessing loops.
                 delete_package(filepath, repo_to_scan, AUTH_TOKEN)
-                continue
-
-            # try to install the package using npm install, if fails, skip this package
-            if not npm_install_successful(
-                download_url=download_url,
-                registry_url=scan_and_upload_registry_url
-            ):
                 continue
 
             # download the package using wget, if fails, skip this package
@@ -65,16 +60,44 @@ def artifactory_uploader():
             ):
                 continue
 
-            # if download successful and package is valid, get the local path of the downloaded package and upload the package to the repository
+            # if download successful, get the local path of the downloaded package
             local_package_path = get_local_downloaded_package_realpath(
                 packages_folder=LOCAL_PACKAGES_FOLDER
             )
 
+            package_json = read_package_json_from_tgz(local_package_path)
+            linux_incompatible = is_linux_incompatible_package(
+                npm_name=npm_name,
+                package_json=package_json
+            )
+
+            if linux_incompatible:
+                log(
+                    1,
+                    f"Detected linux-incompatible package {npm_name}. "
+                    "Skipping npm install and running npm pack validation."
+                )
+                # For platform-specific packages, pack is used as a publishability check.
+                if not npm_pack_successful(
+                    download_url=download_url,
+                    registry_url=scan_and_upload_registry_url
+                ):
+                    continue
+            else:
+                # Linux-compatible packages keep the stronger install validation gate.
+                if not npm_install_successful(
+                    download_url=download_url,
+                    registry_url=scan_and_upload_registry_url
+                ):
+                    continue
+
+            # if validation successful, upload the package to the repository
             if upload_package(
                 local_package_path=local_package_path,
                 filepath=filepath,
                 repo_name=repo_to_upload
             ):
+                # Delete from source only after a successful upload.
                 delete_package(filepath, repo_to_scan, AUTH_TOKEN)
     else:
         log(0, "No packages found in the repository.")
